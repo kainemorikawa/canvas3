@@ -1,0 +1,645 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ArrowRightLeft, RotateCcw, Piano, Clock3, Network, Database, Orbit, Music3, BarChart3 } from 'lucide-react';
+
+const NOTE_NAMES_SHARP = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+const CHARACTER_TAGS = [
+  'Bright',
+  'Dark',
+  'Unstable',
+  'Stable',
+  'Chromatic',
+  'Open',
+  'Tense',
+  'Transparent',
+  'Dense',
+  'Symmetric',
+  'Folk-like',
+  'Floating',
+];
+
+const FORTE_DB = [
+  { name: '3-11', prime: [0, 3, 7], iv: [0, 0, 1, 1, 1, 0], character: 'minor-triad family' },
+  { name: '3-12', prime: [0, 4, 7], iv: [0, 0, 1, 1, 1, 0], character: 'major-triad family' },
+  { name: '3-1', prime: [0, 1, 2], iv: [2, 1, 0, 0, 0, 0], character: 'chromatic cluster' },
+  { name: '3-5', prime: [0, 1, 6], iv: [1, 0, 0, 0, 1, 1], character: 'tritone mix' },
+  { name: '4-27', prime: [0, 2, 5, 8], iv: [0, 1, 2, 1, 2, 0], character: 'quartal / suspended' },
+  { name: '4-28', prime: [0, 3, 6, 9], iv: [0, 0, 4, 0, 0, 2], character: 'diminished symmetry' },
+  { name: '4-26', prime: [0, 3, 5, 8], iv: [0, 2, 1, 0, 3, 0], character: 'minor-seventh color' },
+  { name: '5-35', prime: [0, 2, 4, 7, 9], iv: [0, 3, 2, 1, 4, 0], character: 'major pentatonic' },
+  { name: '5-34', prime: [0, 2, 3, 5, 7], iv: [1, 3, 2, 1, 3, 0], character: 'minor pentatonic' },
+  { name: '6-35', prime: [0, 2, 4, 6, 8, 10], iv: [0, 6, 0, 6, 0, 3], character: 'whole-tone' },
+  { name: '6-Z29', prime: [0, 1, 3, 6, 8, 9], iv: [2, 2, 4, 2, 2, 3], character: 'Z-related' },
+  { name: '7-35', prime: [0, 2, 4, 5, 7, 9, 11], iv: [2, 5, 4, 3, 6, 1], character: 'diatonic' },
+  { name: '8-28', prime: [0, 1, 3, 4, 6, 7, 9, 10], iv: [4, 4, 8, 4, 4, 4], character: 'octatonic' },
+];
+
+function parsePitchClasses(text: string): number[] {
+  const tokens = text
+    .replace(/[{}\[\]()]/g, ' ')
+    .replace(/,/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  return tokens
+    .map((tok) => {
+      const t = tok.toUpperCase();
+      if (t === 'T') return 10;
+      if (t === 'E') return 11;
+      if (NOTE_NAMES_SHARP.includes(t)) return NOTE_NAMES_SHARP.indexOf(t);
+      const n = Number(t);
+      return Number.isInteger(n) && n >= 0 && n <= 11 ? n : NaN;
+    })
+    .filter((n) => !Number.isNaN(n));
+}
+
+function uniquePreserveOrder(arr: number[]): number[] {
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const n of arr) {
+    if (!seen.has(n)) {
+      seen.add(n);
+      out.push(n);
+    }
+  }
+  return out;
+}
+
+function mod12(n: number) {
+  return ((n % 12) + 12) % 12;
+}
+
+function rotate(arr: number[], start: number): number[] {
+  return [...arr.slice(start), ...arr.slice(0, start)];
+}
+
+function spanFromZero(arr: number[]): number {
+  return arr[arr.length - 1] - arr[0];
+}
+
+function comparePacked(a: number[], b: number[]): number {
+  for (let i = a.length - 1; i >= 1; i--) {
+    const da = a[i] - a[0];
+    const db = b[i] - b[0];
+    if (da !== db) return da - db;
+  }
+  return 0;
+}
+
+function normalForm(pcset: number[]): number[] {
+  if (pcset.length <= 1) return [...pcset];
+  const sorted = [...pcset].sort((a, b) => a - b);
+  const rotations = sorted.map((_, i) => {
+    const r = rotate(sorted, i);
+    return r.map((v, idx) => (idx === 0 ? v : v < r[0] ? v + 12 : v));
+  });
+  let best = rotations[0];
+  for (const r of rotations.slice(1)) {
+    const spanDiff = spanFromZero(r) - spanFromZero(best);
+    if (spanDiff < 0 || (spanDiff === 0 && comparePacked(r, best) < 0)) best = r;
+  }
+  return best.map(mod12);
+}
+
+function invert(pcset: number[]): number[] {
+  return pcset.map((n) => mod12(-n));
+}
+
+function transpose(pcset: number[], t: number): number[] {
+  return pcset.map((n) => mod12(n + t));
+}
+
+function primeForm(pcset: number[]): number[] {
+  if (!pcset.length) return [];
+  const nf = normalForm(pcset);
+  const inv = normalForm(invert(pcset));
+  const a = transpose(nf, -nf[0]);
+  const b = transpose(inv, -inv[0]);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    if (av !== bv) return av < bv ? a : b;
+  }
+  return a;
+}
+
+function intervalVector(pcset: number[]): number[] {
+  const iv = [0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < pcset.length; i++) {
+    for (let j = i + 1; j < pcset.length; j++) {
+      let d = Math.abs(pcset[j] - pcset[i]) % 12;
+      d = Math.min(d, 12 - d);
+      if (d >= 1 && d <= 6) iv[d - 1] += 1;
+    }
+  }
+  return iv;
+}
+
+function getRotationsBeforeNormalForm(pcset: number[]): number[][] {
+  const sorted = [...pcset].sort((a, b) => a - b);
+  return sorted.map((_, i) => rotate(sorted, i));
+}
+
+function formatSet(arr: number[]) {
+  return `{${arr.join(', ')}}`;
+}
+
+function formatIV(iv: number[]) {
+  return `<${iv.join('')}>`;
+}
+
+function vectorMagnitude(iv: number[]) {
+  return Math.sqrt(iv.reduce((s, n) => s + n * n, 0));
+}
+
+function pairwiseIntervals(pcset: number[]) {
+  const out: { a: number; b: number; ic: number }[] = [];
+  for (let i = 0; i < pcset.length; i++) {
+    for (let j = i + 1; j < pcset.length; j++) {
+      let d = Math.abs(pcset[j] - pcset[i]) % 12;
+      d = Math.min(d, 12 - d);
+      out.push({ a: pcset[i], b: pcset[j], ic: d });
+    }
+  }
+  return out;
+}
+
+function computeBrightness(pcset: number[]) {
+  if (!pcset.length) return 0;
+  const centroid = pcset.reduce((s, n) => s + n, 0) / pcset.length;
+  return Number((((centroid / 11) * 2 - 1) * 100).toFixed(1));
+}
+
+function analyzeCharacter(pcset: number[], iv: number[]) {
+  const semitone = iv[0];
+  const tritone = iv[5];
+  const fifthish = iv[4];
+  const thirds = iv[2] + iv[3];
+  const brightness = computeBrightness(pcset);
+  const density = iv.reduce((a, b) => a + b, 0);
+
+  const tags: string[] = [];
+  if (brightness > 18) tags.push('Bright');
+  if (brightness < -18) tags.push('Dark');
+  if (semitone >= 2) tags.push('Chromatic');
+  if (tritone >= 1) tags.push('Unstable');
+  if (fifthish >= 2) tags.push('Open');
+  if (thirds >= 3) tags.push('Triadic');
+  if (density >= 8) tags.push('Dense');
+  if (!tags.length) tags.push('Neutral');
+
+  const stability = Math.max(0, Math.min(100, 60 + fifthish * 8 + thirds * 3 - semitone * 12 - tritone * 10));
+  const chroma = Math.max(0, Math.min(100, semitone * 25 + iv[1] * 15));
+  const openness = Math.max(0, Math.min(100, fifthish * 22 + iv[4] * 8 - semitone * 8));
+  return { tags, stability, chroma, openness, brightness };
+}
+
+function matchForteLike(prime: number[], iv: number[]) {
+  const p = JSON.stringify(prime);
+  const exact = FORTE_DB.find((item) => JSON.stringify(item.prime) === p);
+  const neighbors = FORTE_DB
+    .map((item) => ({
+      ...item,
+      dist:
+        item.iv.reduce((s, n, i) => s + Math.abs(n - iv[i]), 0) +
+        Math.abs(item.prime.length - prime.length) * 2,
+    }))
+    .sort((a, b) => a.dist - b.dist)
+    .slice(0, 5);
+  return { exact, neighbors };
+}
+
+function makeOrbitPoints(pcset: number[]) {
+  return Array.from({ length: 12 }, (_, t) => ({
+    t,
+    set: transpose(pcset, t).sort((a, b) => a - b),
+  }));
+}
+
+function pcToMidi(pc: number, octave = 4) {
+  return 12 * (octave + 1) + pc;
+}
+
+function midiToPc(midi: number) {
+  return mod12(midi);
+}
+
+function Keyboard({ selected, onToggle }: { selected: number[]; onToggle: (pc: number) => void }) {
+  const whiteKeys = [0, 2, 4, 5, 7, 9, 11];
+  const blackKeys = [1, 3, 6, 8, 10];
+  return (
+    <div className="relative h-40 w-full overflow-hidden rounded-2xl border bg-white p-3">
+      <div className="flex h-full">
+        {whiteKeys.map((pc) => {
+          const active = selected.includes(pc);
+          return (
+            <button
+              key={pc}
+              onClick={() => onToggle(pc)}
+              className={`relative h-full flex-1 rounded-b-xl border ${active ? 'bg-slate-800 text-white' : 'bg-slate-50'}`}
+            >
+              <span className="absolute bottom-2 left-1/2 -translate-x-1/2 text-xs">{NOTE_NAMES_SHARP[pc]}</span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="pointer-events-none absolute left-0 top-3 h-24 w-full">
+        {[1, 3, 6, 8, 10].map((pc, i) => {
+          const positions = { 1: 'left-[10.5%]', 3: 'left-[24.8%]', 6: 'left-[53.5%]', 8: 'left-[67.8%]', 10: 'left-[82.2%]' } as Record<number, string>;
+          const active = selected.includes(pc);
+          return (
+            <button
+              key={pc}
+              onClick={() => onToggle(pc)}
+              className={`pointer-events-auto absolute ${positions[pc]} h-full w-[9%] -translate-x-1/2 rounded-b-xl border text-xs ${active ? 'bg-emerald-500 text-white' : 'bg-slate-900 text-white'}`}
+            >
+              {NOTE_NAMES_SHARP[pc]}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function PitchClassClock({ selected, brightness }: { selected: number[]; brightness: number }) {
+  const radius = 110;
+  const cx = 130;
+  const cy = 130;
+  return (
+    <svg viewBox="0 0 260 260" className="mx-auto w-full max-w-[280px]">
+      <circle cx={cx} cy={cy} r={radius} fill="white" stroke="#cbd5e1" strokeWidth="2" />
+      {Array.from({ length: 12 }, (_, i) => {
+        const angle = (-90 + i * 30) * (Math.PI / 180);
+        const x = cx + Math.cos(angle) * 92;
+        const y = cy + Math.sin(angle) * 92;
+        const active = selected.includes(i);
+        return (
+          <g key={i}>
+            <circle cx={x} cy={y} r={active ? 16 : 12} fill={active ? '#111827' : '#e2e8f0'} />
+            <text x={x} y={y + 4} textAnchor="middle" fontSize="11" fill={active ? 'white' : '#334155'}>
+              {i}
+            </text>
+          </g>
+        );
+      })}
+      <text x={130} y={126} textAnchor="middle" fontSize="14" fill="#334155">clock</text>
+      <text x={130} y={146} textAnchor="middle" fontSize="12" fill="#64748b">brightness {brightness}</text>
+    </svg>
+  );
+}
+
+function TinyAxis({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between text-xs text-slate-600">
+        <span>{label}</span>
+        <span>{Math.round(value)}</span>
+      </div>
+      <div className="h-2 rounded-full bg-slate-200">
+        <div className="h-2 rounded-full bg-slate-800" style={{ width: `${value}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function StaffLike({ selected }: { selected: number[] }) {
+  const sorted = [...selected].sort((a, b) => a - b);
+  const yForPc = (pc: number) => 130 - pc * 7;
+  return (
+    <svg viewBox="0 0 380 180" className="w-full rounded-2xl border bg-white">
+      {[0, 1, 2, 3, 4].map((i) => (
+        <line key={i} x1="20" y1={50 + i * 20} x2="360" y2={50 + i * 20} stroke="#94a3b8" />
+      ))}
+      <text x="28" y="35" fontSize="12" fill="#64748b">Staff around C4</text>
+      {sorted.map((pc, idx) => {
+        const x = 90 + idx * 34;
+        const y = yForPc(pc);
+        return (
+          <g key={`${pc}-${idx}`}>
+            <ellipse cx={x} cy={y} rx="10" ry="7" fill="#111827" />
+            <text x={x} y={y - 14} textAnchor="middle" fontSize="10" fill="#475569">{NOTE_NAMES_SHARP[pc]}4</text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+function IVBar({ iv }: { iv: number[] }) {
+  const max = Math.max(1, ...iv);
+  return (
+    <div className="grid grid-cols-6 gap-2">
+      {iv.map((n, i) => (
+        <div key={i} className="rounded-2xl border bg-white p-3 text-center">
+          <div className="text-xs text-slate-500">ic{i + 1}</div>
+          <div className="mt-2 flex h-24 items-end justify-center">
+            <div className="w-8 rounded-t-xl bg-slate-800" style={{ height: `${(n / max) * 100}%` }} />
+          </div>
+          <div className="mt-2 font-mono text-sm">{n}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function IV2DMap({ iv }: { iv: number[] }) {
+  const x = 20 + (iv[0] + iv[1] * 0.6 + iv[5] * 0.8) * 18;
+  const y = 200 - (iv[4] + iv[3] * 0.7 + iv[2] * 0.4) * 18;
+  return (
+    <svg viewBox="0 0 300 220" className="w-full rounded-2xl border bg-white">
+      <line x1="30" y1="190" x2="270" y2="190" stroke="#94a3b8" />
+      <line x1="30" y1="190" x2="30" y2="20" stroke="#94a3b8" />
+      <text x="250" y="208" fontSize="11" fill="#64748b">緊張 / chroma</text>
+      <text x="8" y="28" fontSize="11" fill="#64748b">開放 / consonance</text>
+      <circle cx={x} cy={y} r="10" fill="#111827" />
+    </svg>
+  );
+}
+
+function IVPseudo3D({ iv }: { iv: number[] }) {
+  const h = 20 + vectorMagnitude(iv) * 10;
+  return (
+    <svg viewBox="0 0 260 220" className="w-full rounded-2xl border bg-white">
+      <polygon points={`70,160 130,130 190,160 130,190`} fill="#cbd5e1" />
+      <polygon points={`70,160 70,${160 - h} 130,${130 - h} 130,130`} fill="#94a3b8" />
+      <polygon points={`130,130 130,${130 - h} 190,${160 - h} 190,160`} fill="#64748b" />
+      <polygon points={`70,${160 - h} 130,${130 - h} 190,${160 - h} 130,${190 - h}`} fill="#111827" />
+      <text x="130" y="28" textAnchor="middle" fontSize="12" fill="#475569">IV pseudo-3D volume</text>
+    </svg>
+  );
+}
+
+function OrbitMap({ pcset }: { pcset: number[] }) {
+  const orbit = makeOrbitPoints(pcset);
+  const cx = 140;
+  const cy = 140;
+  const radius = 88;
+  return (
+    <svg viewBox="0 0 280 280" className="w-full rounded-2xl border bg-white">
+      <circle cx={cx} cy={cy} r={radius} fill="none" stroke="#cbd5e1" />
+      {orbit.map((item) => {
+        const angle = (-90 + item.t * 30) * (Math.PI / 180);
+        const x = cx + Math.cos(angle) * radius;
+        const y = cy + Math.sin(angle) * radius;
+        return (
+          <g key={item.t}>
+            <circle cx={x} cy={y} r="12" fill="#111827" />
+            <text x={x} y={y + 4} textAnchor="middle" fontSize="10" fill="white">{item.t}</text>
+          </g>
+        );
+      })}
+      <text x="140" y="140" textAnchor="middle" fontSize="12" fill="#475569">Tn orbit</text>
+    </svg>
+  );
+}
+
+export default function PcSetCanvas() {
+  const [input, setInput] = useState('0 1 4 7');
+  const [midiEnabled, setMidiEnabled] = useState(false);
+  const [midiStatus, setMidiStatus] = useState('MIDI not connected');
+  const midiRef = useRef<any>(null);
+
+  const selected = useMemo(() => uniquePreserveOrder(parsePitchClasses(input)), [input]);
+
+  useEffect(() => {
+    if (!midiEnabled || !(navigator as any).requestMIDIAccess) return;
+    (navigator as any).requestMIDIAccess().then((access: any) => {
+      midiRef.current = access;
+      setMidiStatus('MIDI ready');
+      const handleMessage = (event: any) => {
+        const [status, note, velocity] = event.data;
+        if ((status & 0xf0) === 0x90 && velocity > 0) {
+          const pc = midiToPc(note);
+          setInput((prev) => {
+            const arr = uniquePreserveOrder([...parsePitchClasses(prev), pc]);
+            return arr.join(' ');
+          });
+        }
+      };
+      access.inputs.forEach((inputDevice: any) => {
+        inputDevice.onmidimessage = handleMessage;
+      });
+    }).catch(() => setMidiStatus('MIDI connection failed'));
+  }, [midiEnabled]);
+
+  const data = useMemo(() => {
+    const working = selected;
+    const rotations = getRotationsBeforeNormalForm(working);
+    const nf = normalForm(working);
+    const pf = primeForm(working);
+    const iv = intervalVector(working);
+    const character = analyzeCharacter(working, iv);
+    const forte = matchForteLike(pf, iv);
+    const pairs = pairwiseIntervals(working);
+
+    return {
+      original: parsePitchClasses(input),
+      unique: working,
+      rotations,
+      normalForm: nf,
+      primeForm: pf,
+      intervalVector: iv,
+      cardinality: working.length,
+      character,
+      forte,
+      pairs,
+      brightness: character.brightness,
+    };
+  }, [input, selected]);
+
+  const togglePc = (pc: number) => {
+    const has = selected.includes(pc);
+    const next = has ? selected.filter((n) => n !== pc) : [...selected, pc].sort((a, b) => a - b);
+    setInput(next.join(' '));
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 p-6">
+      <div className="mx-auto max-w-7xl space-y-6">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight">Post-tonal PC Atlas Lite</h1>
+          <p className="mt-2 text-sm text-slate-600">
+            Layout aligned with the earlier forte_interval_vector_app: main results first, detailed analysis below.
+          </p>
+        </div>
+
+        <div className="grid gap-6 xl:grid-cols-12">
+          <Card className="rounded-2xl shadow-sm xl:col-span-5">
+            <CardHeader>
+              <CardTitle>Input</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <Input value={input} onChange={(e) => setInput(e.target.value)} placeholder="例: 0 1 4 7 / C Eb G / 0 T E" className="text-base" />
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" onClick={() => setInput('0 1 4 7')}>Example 1</Button>
+                <Button variant="outline" onClick={() => setInput('0 3 7')}>minor triad</Button>
+                <Button variant="outline" onClick={() => setInput('0 2 4 7 9')}>pentatonic</Button>
+                <Button variant="outline" onClick={() => setInput('0 2 4 6 8 10')}>whole tone</Button>
+                <Button variant="outline" onClick={() => setMidiEnabled((v) => !v)}>
+                  <Piano className="mr-2 h-4 w-4" />MIDI {midiEnabled ? 'ON' : 'OFF'}
+                </Button>
+                <Button variant="outline" onClick={() => { setInput('0 1 4 7'); setMidiEnabled(false); setMidiStatus('MIDI not connected'); }}>
+                  <RotateCcw className="mr-2 h-4 w-4" />Reset
+                </Button>
+              </div>
+              <div className="text-xs text-slate-500">{midiStatus}</div>
+              <Keyboard selected={selected} onToggle={togglePc} />
+            </CardContent>
+          </Card>
+
+          <Card className="rounded-2xl shadow-sm xl:col-span-7">
+            <CardHeader>
+              <CardTitle>Main Output</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-5">
+              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4 text-sm">
+                <div><div className="font-medium text-slate-700">Input</div><div className="mt-1 font-mono">{formatSet(data.original)}</div></div>
+                <div><div className="font-medium text-slate-700">Normal Form</div><div className="mt-1 font-mono">{formatSet(data.normalForm)}</div></div>
+                <div><div className="font-medium text-slate-700">Prime Form</div><div className="mt-1 font-mono">{formatSet(data.primeForm)}</div></div>
+                <div><div className="font-medium text-slate-700">Interval Vector</div><div className="mt-1 font-mono text-base">{formatIV(data.intervalVector)}</div></div>
+              </div>
+
+              <div className="grid gap-4 xl:grid-cols-2">
+                <div className="rounded-2xl border bg-white p-4">
+                  <div className="mb-2 text-sm font-medium text-slate-700">Pitch-class clock</div>
+                  <PitchClassClock selected={data.unique} brightness={data.brightness} />
+                </div>
+                <div className="rounded-2xl border bg-white p-4">
+                  <div className="mb-2 text-sm font-medium text-slate-700">Staff around C4</div>
+                  <StaffLike selected={data.unique} />
+                </div>
+              </div>
+
+              <div className="flex gap-2 flex-wrap">
+                <Badge variant="secondary">cardinality {data.cardinality}</Badge>
+                <Badge variant="secondary">brightness {data.brightness}</Badge>
+                {data.character.tags.map((tag) => <Badge key={tag} variant="outline">{tag}</Badge>)}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="grid gap-6 xl:grid-cols-12">
+          <Card className="rounded-2xl shadow-sm xl:col-span-7">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2"><BarChart3 className="h-4 w-4" />Interval Vector</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <IVBar iv={data.intervalVector} />
+            </CardContent>
+          </Card>
+
+          <Card className="rounded-2xl shadow-sm xl:col-span-5">
+            <CardHeader><CardTitle>Character Axes</CardTitle></CardHeader>
+            <CardContent className="space-y-4">
+              <TinyAxis label="Stable ↔ Unstable" value={data.character.stability} />
+              <TinyAxis label="Transparent ↔ Chromatic" value={data.character.chroma} />
+              <TinyAxis label="Closed ↔ Open" value={data.character.openness} />
+              <TinyAxis label="Dark ↔ Bright" value={(data.brightness + 100) / 2} />
+              <div className="flex flex-wrap gap-2 pt-2">
+                {CHARACTER_TAGS.filter((tag) => data.character.tags.includes(tag)).map((tag) => (
+                  <Badge key={tag}>{tag}</Badge>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        <Tabs defaultValue="maps" className="space-y-4">
+          <TabsList className="grid w-full grid-cols-5 rounded-2xl">
+            <TabsTrigger value="maps">Maps</TabsTrigger>
+            <TabsTrigger value="orbit">Orbit</TabsTrigger>
+            <TabsTrigger value="db">DB</TabsTrigger>
+            <TabsTrigger value="pairs">Pairs</TabsTrigger>
+            <TabsTrigger value="rot">Rotations</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="maps">
+            <div className="grid gap-6 xl:grid-cols-3">
+              <Card className="rounded-2xl shadow-sm"><CardHeader><CardTitle>Pitch-class Brightness / Darkness</CardTitle></CardHeader><CardContent><PitchClassClock selected={data.unique} brightness={data.brightness} /></CardContent></Card>
+              <Card className="rounded-2xl shadow-sm"><CardHeader><CardTitle>IV 2D map</CardTitle></CardHeader><CardContent><IV2DMap iv={data.intervalVector} /></CardContent></Card>
+              <Card className="rounded-2xl shadow-sm"><CardHeader><CardTitle>IV pseudo-3D</CardTitle></CardHeader><CardContent><IVPseudo3D iv={data.intervalVector} /></CardContent></Card>
+            </div>
+          </TabsContent>
+
+          <TabsContent value="orbit">
+            <div className="grid gap-6 xl:grid-cols-2">
+              <Card className="rounded-2xl shadow-sm"><CardHeader><CardTitle className="flex items-center gap-2"><Orbit className="h-4 w-4" />Orbit map</CardTitle></CardHeader><CardContent><OrbitMap pcset={data.unique} /></CardContent></Card>
+              <Card className="rounded-2xl shadow-sm">
+                <CardHeader><CardTitle>neighbors</CardTitle></CardHeader>
+                <CardContent className="space-y-2 text-sm">
+                  {data.forte.neighbors.map((n) => (
+                    <div key={n.name} className="rounded-2xl border p-3">
+                      <div className="flex items-center justify-between"><span className="font-medium">{n.name}</span><span className="text-xs text-slate-500">dist {n.dist}</span></div>
+                      <div className="mt-1 font-mono text-xs">{formatSet(n.prime)} / {formatIV(n.iv)}</div>
+                      <div className="mt-1 text-xs text-slate-600">{n.character}</div>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            </div>
+          </TabsContent>
+
+          <TabsContent value="db">
+            <Card className="rounded-2xl shadow-sm">
+              <CardHeader><CardTitle className="flex items-center gap-2"><Database className="h-4 w-4" />set class DB</CardTitle></CardHeader>
+              <CardContent>
+                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {FORTE_DB.map((row) => {
+                    const isExact = data.forte.exact?.name === row.name;
+                    return (
+                      <div key={row.name} className={`rounded-2xl border p-4 ${isExact ? 'border-slate-900 bg-slate-100' : 'bg-white'}`}>
+                        <div className="flex items-center justify-between">
+                          <div className="font-medium">{row.name}</div>
+                          {isExact && <Badge>match</Badge>}
+                        </div>
+                        <div className="mt-2 font-mono text-sm">{formatSet(row.prime)}</div>
+                        <div className="mt-1 font-mono text-sm">{formatIV(row.iv)}</div>
+                        <div className="mt-2 text-xs text-slate-600">{row.character}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="pairs">
+            <Card className="rounded-2xl shadow-sm">
+              <CardHeader><CardTitle>Interval pairs</CardTitle></CardHeader>
+              <CardContent className="grid gap-2 md:grid-cols-2 xl:grid-cols-3 text-sm">
+                {data.pairs.map((p, idx) => (
+                  <div key={idx} className="flex items-center justify-between rounded-xl border p-2 font-mono text-xs bg-white">
+                    <span>{p.a}-{p.b}</span><span>ic{p.ic}</span>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="rot">
+            <Card className="rounded-2xl shadow-sm">
+              <CardHeader><CardTitle>Patterns Before Normal Form</CardTitle></CardHeader>
+              <CardContent>
+                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {data.rotations.map((rot, idx) => (
+                    <div key={idx} className="rounded-2xl border bg-white p-4 shadow-sm">
+                      <div className="mb-2 text-sm font-medium text-slate-700">rotation {idx + 1}</div>
+                      <div className="font-mono text-base">{formatSet(rot)}</div>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
+      </div>
+    </div>
+  );
+}
